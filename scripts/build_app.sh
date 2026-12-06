@@ -20,7 +20,15 @@ mkdir -p "${APP_BUNDLE}/Contents/Resources"
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "${ROOT_DIR}/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 
-# Ad-hoc sign so macOS Gatekeeper / Login Items treat the bundle cleanly
-codesign --force --deep --sign - "${APP_BUNDLE}" 2>/dev/null || true
+# Sign with a local persistent certificate if available (keeps macOS Accessibility
+# permissions across rebuilds); otherwise fall back to ad-hoc signing.
+SIGN_IDENTITY="${DESKTAG_SIGN_IDENTITY:-DeskTag Local Dev}"
+if security find-identity -v -p codesigning | grep -q "\"${SIGN_IDENTITY}\""; then
+    echo "Signing with certificate: ${SIGN_IDENTITY}"
+    codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+else
+    echo "Signing ad-hoc (create a '${SIGN_IDENTITY}' Code Signing cert to keep Accessibility across rebuilds)"
+    codesign --force --deep --sign - "${APP_BUNDLE}" 2>/dev/null || true
+fi
 
 echo "Built: ${APP_BUNDLE}"
