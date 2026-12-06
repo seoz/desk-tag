@@ -16,6 +16,9 @@ final class DeskTagApp: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     private var settingsWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var appNapActivity: NSObjectProtocol?
     private var lastShownPredictionByDisplay: [String: (spaceID: String, timestamp: Date)] = [:]
 
     static func main() {
@@ -27,6 +30,13 @@ final class DeskTagApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Prevent macOS App Nap from throttling Space monitoring and HUD timers after unlock,
+        // while still allowing normal system idle sleep.
+        appNapActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Monitor macOS desktop switches and display switch HUD"
+        )
+
         menuBarController = MenuBarController(
             monitor: monitor,
             store: store,
@@ -56,8 +66,75 @@ final class DeskTagApp: NSObject, NSApplicationDelegate {
 
         bindHotKeySettings()
         bindMissionControlSettings()
+        observeWakeAndUnlock()
         applyHotKeySetting()
         applyMissionControlSetting()
+    }
+
+    private func observeWakeAndUnlock() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let wakeNames: [Notification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification
+        ]
+
+        for name in wakeNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleSystemWakeOrUnlock()
+                }
+            }
+            lifecycleObservers.append(obs)
+        }
+
+        let screenObs = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleScreenParametersChanged()
+            }
+        }
+        lifecycleObservers.append(screenObs)
+
+        let unlockObs = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleSystemWakeOrUnlock()
+            }
+        }
+        distributedObservers.append(unlockObs)
+    }
+
+    private func handleSystemWakeOrUnlock() {
+        lastShownPredictionByDisplay.removeAll()
+        hudController.hideAll()
+        monitor.handleWakeOrUnlock()
+        switchPredictor?.reinstallEventTap()
+        menuBarController?.updateStatusItemAppearance()
+
+        // External displays on Mac mini often finish re-enumerating 0.5–1.5s after unlock;
+        // re-sync Space state and EventTap once displays settle.
+        for delay in [0.5, 1.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                self.monitor.handleWakeOrUnlock()
+                self.switchPredictor?.ensureEventTapActive()
+                self.menuBarController?.updateStatusItemAppearance()
+            }
+        }
+    }
+
+    private func handleScreenParametersChanged() {
+        hudController.hideAll()
+        monitor.refresh(emitChange: false)
+        switchPredictor?.ensureEventTapActive()
+        menuBarController?.updateStatusItemAppearance()
     }
 
     private func bindHotKeySettings() {

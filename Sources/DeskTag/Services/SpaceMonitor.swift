@@ -60,6 +60,13 @@ final class SpaceMonitor: ObservableObject {
         fastPollTimer = timer
     }
 
+    func handleWakeOrUnlock() {
+        if fastPollTimer == nil || !(fastPollTimer?.isValid ?? false) {
+            startFastPoll()
+        }
+        refresh(emitChange: false)
+    }
+
     private func checkActiveSpaceFast() {
         let current = CGSGetActiveSpace(CGSMainConnectionID())
         if current != 0 && current != lastGlobalActiveSpaceID {
@@ -177,7 +184,11 @@ final class SpaceMonitor: ObservableObject {
             }
         }
 
-        previousCurrentSpaceByDisplay = newCurrentMap
+        // Preserve previous display entries across transient display disconnects during sleep/unlock
+        // so the very first Space switch after a monitor wakes still has a valid prevID.
+        for (displayID, spaceID) in newCurrentMap {
+            previousCurrentSpaceByDisplay[displayID] = spaceID
+        }
         displays = parsedDisplays
 
         // Determine active display and active space

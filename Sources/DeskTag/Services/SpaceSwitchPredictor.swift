@@ -32,15 +32,39 @@ final class SpaceSwitchPredictor {
     func start() {
         Self.activeInstance = self
         if !installEventTap() {
-            // Accessibility might not be granted yet; retry every 2s until granted.
-            retryTimer?.invalidate()
-            retryTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if self.installEventTap() {
-                        self.retryTimer?.invalidate()
-                        self.retryTimer = nil
-                    }
+            scheduleRetryTimer()
+        }
+    }
+
+    /// Tears down and recreates the session CGEventTap.
+    /// Necessary after macOS screen lock/unlock, which can silently invalidate session event taps.
+    func reinstallEventTap() {
+        stop()
+        start()
+    }
+
+    /// Verifies the CGEventTap is still installed and enabled, recreating it if macOS disabled it.
+    func ensureEventTapActive() {
+        if let tap = eventTap {
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                reinstallEventTap()
+            }
+        } else {
+            start()
+        }
+    }
+
+    private func scheduleRetryTimer() {
+        retryTimer?.invalidate()
+        retryTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.installEventTap() {
+                    self.retryTimer?.invalidate()
+                    self.retryTimer = nil
                 }
             }
         }
