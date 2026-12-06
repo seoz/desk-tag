@@ -97,6 +97,7 @@ final class MissionControlOverlayController: ObservableObject {
     private var timer: Timer?
     private var isMissionControlActive = false
     private var panelsByKey: [String: NSPanel] = [:]
+    private var hostingViewsByKey: [String: NSHostingView<MissionControlLabelView>] = [:]
     private var lastPayloadsByKey: [String: MissionControlLabelPayload] = [:]
     private var hasLoggedDumpThisSession = false
 
@@ -182,9 +183,12 @@ final class MissionControlOverlayController: ObservableObject {
 
         if !isMissionControlActive {
             isMissionControlActive = true
-            monitor.refresh(emitChange: false)
-            scheduleTimer(interval: 0.08)
+            scheduleTimer(interval: 0.06)
         }
+
+        // Always refresh Space order while Mission Control is open so reordering,
+        // adding, or removing desktops immediately moves their DeskTag labels.
+        monitor.refresh(emitChange: false)
 
         let shownCount = updatePanels(for: detectedItems)
         lastStatus = "Mission Control active: \(detectedItems.count) desktop(s) found, \(shownCount) label(s) shown"
@@ -379,8 +383,9 @@ final class MissionControlOverlayController: ObservableObject {
         var unique: [DetectedSpaceItem] = []
         for item in items {
             let alreadyExists = unique.contains { existing in
-                abs(existing.axRectAppKit.midX - item.axRectAppKit.midX) < 12 &&
-                abs(existing.axRectAppKit.midY - item.axRectAppKit.midY) < 12
+                existing.title == item.title &&
+                abs(existing.axRectAppKit.midX - item.axRectAppKit.midX) < 6 &&
+                abs(existing.axRectAppKit.midY - item.axRectAppKit.midY) < 6
             }
             if !alreadyExists {
                 unique.append(item)
@@ -474,6 +479,7 @@ final class MissionControlOverlayController: ObservableObject {
         for key in staleKeys {
             panelsByKey[key]?.orderOut(nil)
             panelsByKey.removeValue(forKey: key)
+            hostingViewsByKey.removeValue(forKey: key)
             lastPayloadsByKey.removeValue(forKey: key)
         }
 
@@ -540,7 +546,17 @@ final class MissionControlOverlayController: ObservableObject {
             payload: payload,
             showNumber: settings.missionControlShowNumber
         )
-        let hostingView = NSHostingView(rootView: rootView)
+        let hostingView: NSHostingView<MissionControlLabelView>
+        if let existingHosting = hostingViewsByKey[key] {
+            existingHosting.rootView = rootView
+            hostingView = existingHosting
+        } else {
+            let newHosting = NSHostingView(rootView: rootView)
+            hostingViewsByKey[key] = newHosting
+            panel.contentView = newHosting
+            hostingView = newHosting
+        }
+
         hostingView.layoutSubtreeIfNeeded()
         let fitting = hostingView.fittingSize
         let panelWidth = ceil(max(116, fitting.width))
@@ -554,7 +570,6 @@ final class MissionControlOverlayController: ObservableObject {
             height: panelHeight
         )
 
-        panel.contentView = hostingView
         panel.setFrame(frame, display: true)
         panel.orderFrontRegardless()
         lastPayloadsByKey[key] = payload
@@ -583,6 +598,7 @@ final class MissionControlOverlayController: ObservableObject {
             panel.orderOut(nil)
         }
         panelsByKey.removeAll()
+        hostingViewsByKey.removeAll()
         lastPayloadsByKey.removeAll()
     }
 
